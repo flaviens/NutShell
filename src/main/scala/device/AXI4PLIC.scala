@@ -34,7 +34,7 @@ class AXI4PLIC(nrIntr: Int, nrHart: Int) extends AXI4SlaveModule(new AXI4Lite, n
   val addressBits = log2Up(addressSpaceSize)
   def getOffset(addr: UInt) = addr(addressBits-1,0)
 
-  val priority = List.fill(nrIntr)(Reg(UInt(32.W)))
+  val priority = List.fill(nrIntr)(RegInit(0.U(32.W)))
   val priorityMap = priority.zipWithIndex.map{ case (r, intr) => RegMap((intr + 1) * 4, r) }.toMap
 
   val nrIntrWord = (nrIntr + 31) / 32  // roundup
@@ -50,7 +50,7 @@ class AXI4PLIC(nrIntr: Int, nrHart: Int) extends AXI4SlaveModule(new AXI4Lite, n
     l.zipWithIndex.map { case (r, intrWord) => RegMap(0x2000 + hart * 0x80 + intrWord * 4, r) }
   }.reduce(_ ++ _).toMap
 
-  val threshold = List.fill(nrHart)(Reg(UInt(32.W)))
+  val threshold = List.fill(nrHart)(RegInit(0.U(32.W)))
   val thresholdMap = threshold.zipWithIndex.map {
     case (r, hart) => RegMap(0x200000 + hart * 0x1000, r)
   }.toMap
@@ -76,10 +76,20 @@ class AXI4PLIC(nrIntr: Int, nrHart: Int) extends AXI4SlaveModule(new AXI4Lite, n
     when (inHandle(id)) { pending(id / 32)(id % 32) := false.B }
   } }
 
-  val pendingVec = Cat(pending.map(x => Cat(x.reverse)))
+  // the highest priority wins, the lowest ID breaks ties, priority 0 never interrupts
+  val claimPriority = List.fill(nrHart)(RegInit(0.U(32.W)))
   claimCompletion.zipWithIndex.map { case (r, hart) => {
-    val takenVec = pendingVec & Cat(enable(hart))
-    r := Mux(takenVec === 0.U, 0.U, PriorityEncoder(takenVec))
+    val candidates = priority.zipWithIndex.map { case (p, i) => {
+      val id = i + 1
+      val taken = pending(id / 32)(id % 32) && enable(hart)(id / 32)(id % 32)
+      (Mux(taken, p, 0.U), id.U(32.W))
+    } }
+    val (maxPriority, maxId) = candidates.reduceLeft[(UInt, UInt)] { case ((p0, id0), (p1, id1)) => {
+      val sel = p1 > p0
+      (Mux(sel, p1, p0), Mux(sel, id1, id0))
+    } }
+    claimPriority(hart) := maxPriority
+    r := Mux(maxPriority === 0.U, 0.U, maxId)
   } }
 
   val mapping = priorityMap ++ pendingMap ++ enableMap ++ thresholdMap ++ claimCompletionMap
@@ -92,5 +102,5 @@ class AXI4PLIC(nrIntr: Int, nrHart: Int) extends AXI4SlaveModule(new AXI4Lite, n
   // narrow read
   in.r.bits.data := Fill(2, rdata)
 
-  io.extra.get.meip.zipWithIndex.map { case (ip, hart) => ip := claimCompletion(hart) =/= 0.U }
+  io.extra.get.meip.zipWithIndex.map { case (ip, hart) => ip := claimPriority(hart) > threshold(hart) }
 }
