@@ -186,13 +186,15 @@ class SimpleBus2AXI4Converter[OT <: AXI4Lite](outType: OT, isFromCache: Boolean)
   val wSend = Wire(Bool())
   val awAck = BoolStopWatch(axi.aw.fire, wSend)
   val wAck = BoolStopWatch(axi.w.fire && wlast, wSend)
-  wSend := (axi.aw.fire && axi.w.fire && wlast) || (awAck && wAck)
+  wSend := (awAck || axi.aw.fire) && (wAck || (axi.w.fire && wlast))
   val wen = RegEnable(mem.req.bits.isWrite(), mem.req.fire)
 
   axi.ar.valid := mem.isRead
   axi.aw.valid := mem.isWrite && !awAck
   axi.w .valid := mem.isWrite && !wAck
-  mem.req.ready  := Mux(mem.req.bits.isWrite(), !wAck && axi.w.ready, axi.ar.ready)
+  // The slave may take the last data beat before the address: keep the request until it has taken both.
+  val writeReady = Mux(wlast, (awAck || axi.aw.ready) && (wAck || axi.w.ready), axi.w.ready)
+  mem.req.ready  := Mux(mem.req.bits.isWrite(), writeReady, axi.ar.ready)
 
   axi.r.ready  := mem.resp.ready
   axi.b.ready  := mem.resp.ready
