@@ -216,6 +216,13 @@ class EmbeddedTLBExec(implicit val tlbConfig: TLBConfig) extends TlbModule{
   val loadPF = WireInit(false.B)
   val storePF = WireInit(false.B)
 
+  // AMOs start with a load. It needs the write permission too: store page faults must precede all accesses
+  val isAMO = WireInit(false.B)
+  if (tlbname == "dtlb") {
+    BoringUtils.addSink(isAMO, "ISAMO")
+  }
+  val needWrite = req.isWrite() || isAMO
+
   // hit
   val hitMeta = Mux1H(waymask, md).asTypeOf(tlbBundle2).meta.asTypeOf(metaBundle)
   val hitData = Mux1H(waymask, md).asTypeOf(tlbBundle2).data.asTypeOf(dataBundle)
@@ -224,21 +231,16 @@ class EmbeddedTLBExec(implicit val tlbConfig: TLBConfig) extends TlbModule{
   // hit write back pte.flag
   val hitinstrPF = WireInit(false.B)
   val enableUpdateAD = Settings.get("EnableUpdateAD")
-  val hitWB = if (enableUpdateAD) hit && (!hitFlag.a || !hitFlag.d && req.isWrite()) && !hitinstrPF && !(loadPF || storePF || io.pf.isPF()) else false.B
-  val hitRefillFlag = Cat(req.isWrite().asUInt, 1.U(1.W), 0.U(6.W)) | hitFlag.asUInt
+  val hitWB = if (enableUpdateAD) hit && (!hitFlag.a || !hitFlag.d && needWrite) && !hitinstrPF && !(loadPF || storePF || io.pf.isPF()) else false.B
+  val hitRefillFlag = Cat(needWrite.asUInt, 1.U(1.W), 0.U(6.W)) | hitFlag.asUInt
   val hitWBStore = RegEnable(Cat(0.U(10.W), hitData.ppn, 0.U(2.W), hitRefillFlag), hitWB)
 
   // hit permission check
   val hitCheck = hit /*&& hitFlag.v */&& !(pf.privilegeMode === ModeU && !hitFlag.u) && !(pf.privilegeMode === ModeS && hitFlag.u && (!pf.status_sum || ifecth))
-  val hitADCheck = if (enableUpdateAD) false.B else !hitFlag.a || !hitFlag.d && req.isWrite()
+  val hitADCheck = if (enableUpdateAD) false.B else !hitFlag.a || !hitFlag.d && needWrite
   val hitExec = hitCheck && !hitADCheck && hitFlag.x
   val hitLoad = hitCheck && !hitADCheck && (hitFlag.r || pf.status_mxr && hitFlag.x)
   val hitStore = hitCheck && !hitADCheck && hitFlag.w
-
-  val isAMO = WireInit(false.B)
-  if (tlbname == "dtlb") {
-    BoringUtils.addSink(isAMO, "ISAMO")
-  }
 
   io.pf.loadPF := RegNext(loadPF, init =false.B)
   io.pf.storePF := RegNext(storePF, init = false.B)
@@ -246,7 +248,7 @@ class EmbeddedTLBExec(implicit val tlbConfig: TLBConfig) extends TlbModule{
   if (tlbname == "itlb") { hitinstrPF := !hitExec  && hit}
   if (tlbname == "dtlb") {
     loadPF := !hitLoad && req.isRead() && hit && !isAMO
-    storePF := (!hitStore && req.isWrite() && hit) || (!hitLoad && req.isRead() && hit && isAMO)
+    storePF := (!hitStore && needWrite && hit) || (!hitLoad && req.isRead() && hit && isAMO)
   }
 
   // miss
@@ -319,13 +321,13 @@ class EmbeddedTLBExec(implicit val tlbConfig: TLBConfig) extends TlbModule{
           }
         }.elsewhen (level =/= 0.U) { //TODO: fix needFlush
           val permCheck = missflag.v && !(pf.privilegeMode === ModeU && !missflag.u) && !(pf.privilegeMode === ModeS && missflag.u && (!pf.status_sum || ifecth))
-          val permAD = if (enableUpdateAD) false.B else !missflag.a || (!missflag.d && req.isWrite())
+          val permAD = if (enableUpdateAD) false.B else !missflag.a || (!missflag.d && needWrite)
           val permExec = permCheck && !permAD && missflag.x
           val permLoad = permCheck && !permAD && (missflag.r || pf.status_mxr && missflag.x)
           val permStore = permCheck && !permAD && missflag.w
-          val updateAD = if (enableUpdateAD) !missflag.a || (!missflag.d && req.isWrite()) else false.B
-          val updateData = Cat( 0.U(56.W), req.isWrite(), 1.U(1.W), 0.U(6.W) )
-          missRefillFlag := Cat(req.isWrite(), 1.U(1.W), 0.U(6.W)) | missflag.asUInt
+          val updateAD = if (enableUpdateAD) !missflag.a || (!missflag.d && needWrite) else false.B
+          val updateData = Cat( 0.U(56.W), needWrite, 1.U(1.W), 0.U(6.W) )
+          missRefillFlag := Cat(needWrite, 1.U(1.W), 0.U(6.W)) | missflag.asUInt
           memRespStore := io.mem.resp.bits.rdata | updateData
           if(tlbname == "itlb") {
             when (!permExec) { missIPF := true.B ; state := s_wait_resp}
@@ -335,7 +337,7 @@ class EmbeddedTLBExec(implicit val tlbConfig: TLBConfig) extends TlbModule{
             }
           }
           if(tlbname == "dtlb") {
-            when((!permLoad && req.isRead()) || (!permStore && req.isWrite())) {
+            when((!permLoad && req.isRead()) || (!permStore && needWrite)) {
               state := s_miss_slpf
               loadPF := req.isRead() && !isAMO
               storePF := req.isWrite() || isAMO
