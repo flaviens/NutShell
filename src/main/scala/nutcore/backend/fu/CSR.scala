@@ -382,6 +382,16 @@ class CSR(implicit val p: NutCoreConfig) extends NutCoreModule with HasCSRConst{
     lrAddr := setLrAddr
   }
 
+  // The SC must fail if a device has written the bytes that the LR has read.
+  // lrAddr is virtual, so compare the part of the line address within the page.
+  val dmaWrite = WireInit(false.B)
+  val dmaWriteAddr = WireInit(0.U(PAddrBits.W))
+  BoringUtils.addSink(dmaWrite, "dmaWrite")
+  BoringUtils.addSink(dmaWriteAddr, "dmaWriteAddr")
+  when(dmaWrite && dmaWriteAddr(11, 6) === lrAddr(11, 6)) {
+    lr := false.B
+  }
+
   // Hart Privilege Mode
   val privilegeMode = RegInit(UInt(2.W), ModeM)
 

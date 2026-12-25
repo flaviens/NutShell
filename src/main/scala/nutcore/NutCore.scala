@@ -97,6 +97,10 @@ class NutCore(implicit val p: NutCoreConfig) extends NutCoreModule {
   }
   val io = IO(new NutCoreIO)
 
+  // DMA writes can end the reservation of an LR (see CSR)
+  BoringUtils.addSource(WireInit(io.frontend.req.fire && io.frontend.req.bits.isWrite()), "dmaWrite")
+  BoringUtils.addSource(WireInit(io.frontend.req.bits.addr), "dmaWriteAddr")
+
   // Frontend
   val frontend = (Settings.get("IsRV32"), Settings.get("EnableOutOfOrderExec")) match {
     case (true, _)      => Module(new Frontend_embedded)
@@ -166,6 +170,14 @@ class NutCore(implicit val p: NutCoreConfig) extends NutCoreModule {
 
     // Make DMA access through L1 DCache to keep coherence
     dmemXbar.io.in(3) <> io.frontend
+    // DMA accesses wait while the core executes an atomic instruction.
+    // A write burst that has begun must go on, since the crossbar stays locked on it for 8 beats.
+    val atomicInFlight = WireInit(false.B)
+    BoringUtils.addSink(atomicInFlight, "atomicInFlight")
+    val dmaBeat = Counter(io.frontend.req.fire && io.frontend.req.bits.isWrite() && io.frontend.req.bits.isBurst(), 8)._1
+    val holdDMA = atomicInFlight && dmaBeat === 0.U
+    dmemXbar.io.in(3).req.valid := io.frontend.req.valid && !holdDMA
+    io.frontend.req.ready := dmemXbar.io.in(3).req.ready && !holdDMA
 
     io.mmio <> mmioXbar.io.out
   }

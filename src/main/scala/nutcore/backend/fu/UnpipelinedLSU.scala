@@ -93,6 +93,8 @@ class UnpipelinedLSU extends NutCoreModule with HasLSUConst {
 
     // LSU control FSM
     val state = RegInit(s_idle)
+    // From load to store of an AMO, from load to reservation of an LR, from check to store of an SC
+    BoringUtils.addSource(WireInit(atomReq && (state =/= s_idle || scReq)), "atomicInFlight")
     val atomMemReg = Reg(UInt(XLEN.W))
     val atomRegReg = Reg(UInt(XLEN.W))
     val atomALU = Module(new AtomALU)
